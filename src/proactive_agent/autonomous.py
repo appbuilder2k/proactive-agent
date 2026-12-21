@@ -150,7 +150,7 @@ class AutonomousMonitor:
             session_id=session_id,
             reason=decision.reason,
             suggested_goal=decision.suggested_goal or decision.reason,
-            idle_seconds=state.idle_seconds(),
+            idle_seconds=state.idle_seconds(self.engine._now_fn()),
             recent_events=events,
         )
         ok = await self.dispatcher.dispatch(payload)
