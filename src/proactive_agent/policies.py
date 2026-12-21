@@ -21,6 +21,7 @@ class CooldownPolicy:
     max_consecutive_unanswered: int = 2
     max_per_day: int = 10
     quiet_hours_utc: tuple[int, int] | None = None
+    dedup_window_seconds: float = 0.0
 
     def check(
         self,

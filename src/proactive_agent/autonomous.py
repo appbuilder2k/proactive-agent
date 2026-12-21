@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import inspect
 import json
+import time
 from typing import Any
+import urllib.error
 import urllib.request
 
 from .engine import ProactiveEngine
@@ -39,6 +41,16 @@ class WakeUpPayload:
         }
 
 
+@dataclass(slots=True)
+class DispatchResult:
+    """Outcome of dispatching a wake-up payload to a downstream agent."""
+
+    success: bool
+    target_agent: str
+    attempts: int = 0
+    error: str | None = None
+
+
 AgentHandler = Callable[[WakeUpPayload], Any | Awaitable[Any]]
 
 
@@ -54,11 +66,18 @@ class AgentTarget:
 
 
 class WakeUpDispatcher:
-    """Dispatches wake-up payloads to Python handlers or HTTP webhooks."""
+    """Dispatches wake-up payloads to Python handlers or HTTP webhooks with retries."""
 
-    def __init__(self, timeout_seconds: float = 15.0) -> None:
+    def __init__(
+        self,
+        timeout_seconds: float = 15.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.5,
+    ) -> None:
         self._targets: dict[str, AgentTarget] = {}
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
 
     def register(self, target: AgentTarget) -> None:
         self._targets[target.name] = target
@@ -69,33 +88,70 @@ class WakeUpDispatcher:
     def _post_webhook_sync(self, target: AgentTarget, payload: WakeUpPayload) -> None:
         if not target.webhook_url:
             return
-        req = urllib.request.Request(
-            target.webhook_url,
-            data=json.dumps(payload.to_dict()).encode("utf-8"),
-            headers={"Content-Type": "application/json", **target.webhook_headers},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=self.timeout_seconds):
-            pass
+        body_bytes = json.dumps(payload.to_dict()).encode("utf-8")
+        headers = {"Content-Type": "application/json", **target.webhook_headers}
+
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            req = urllib.request.Request(
+                target.webhook_url,
+                data=body_bytes,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds):
+                    return
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise RuntimeError(f"Webhook dispatch failed: {exc}") from exc
+        if last_exc:
+            raise last_exc
+
+    async def dispatch_with_result(self, payload: WakeUpPayload) -> DispatchResult:
+        """Invoke the target agent's handler or webhook with error isolation."""
+        target = self._targets.get(payload.target_agent)
+        if target is None:
+            return DispatchResult(
+                success=False,
+                target_agent=payload.target_agent,
+                attempts=0,
+                error=f"Unknown target_agent '{payload.target_agent}'",
+            )
+
+        attempts = 0
+        try:
+            if target.handler is not None:
+                attempts += 1
+                res = target.handler(payload)
+                if inspect.isawaitable(res):
+                    await res
+
+            if target.webhook_url:
+                attempts += 1
+                await asyncio.to_thread(self._post_webhook_sync, target, payload)
+
+            return DispatchResult(
+                success=attempts > 0,
+                target_agent=payload.target_agent,
+                attempts=attempts,
+                error=None if attempts > 0 else "No handler or webhook configured",
+            )
+        except Exception as exc:
+            return DispatchResult(
+                success=False,
+                target_agent=payload.target_agent,
+                attempts=max(1, attempts),
+                error=str(exc),
+            )
 
     async def dispatch(self, payload: WakeUpPayload) -> bool:
         """Invoke the target agent's handler or webhook. Returns True if dispatched."""
-        target = self._targets.get(payload.target_agent)
-        if target is None:
-            return False
-
-        dispatched = False
-        if target.handler is not None:
-            res = target.handler(payload)
-            if inspect.isawaitable(res):
-                await res
-            dispatched = True
-
-        if target.webhook_url:
-            await asyncio.to_thread(self._post_webhook_sync, target, payload)
-            dispatched = True
-
-        return dispatched
+        result = await self.dispatch_with_result(payload)
+        return result.success
 
 
 class AutonomousMonitor:
@@ -159,6 +215,6 @@ class AutonomousMonitor:
     async def run_once(self) -> dict[str, tuple[ProactiveDecision, bool]]:
         """Evaluate and dispatch across all tracked sessions once."""
         results: dict[str, tuple[ProactiveDecision, bool]] = {}
-        for session_id in list(self.engine._states.keys()):
+        for session_id in self.engine.list_sessions():
             results[session_id] = await self.evaluate_and_dispatch(session_id)
         return results

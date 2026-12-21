@@ -1,9 +1,8 @@
-"""Core 24/7 Proactive Engine: event logs, timers, policies, and BYOK evaluation."""
+"""Core 24/7 Proactive Engine: event logs, timers, policies, rules, and BYOK evaluation."""
 
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 import inspect
@@ -14,6 +13,8 @@ from typing import Any, Literal
 from .llm import ProactiveLLM
 from .models import Event, Message, ProactiveDecision, TimerState, utc_now
 from .policies import CooldownPolicy
+from .rules import TriggerRule
+from .storage import InMemoryStore, StateStore
 
 DecisionHandler = Callable[[str, ProactiveDecision], Any | Awaitable[Any]]
 
@@ -64,46 +65,57 @@ class ProactiveEngine:
         self,
         llm: ProactiveLLM,
         policy: CooldownPolicy | None = None,
+        store: StateStore | None = None,
+        rules: list[TriggerRule] | None = None,
         max_events_per_session: int = 50,
         max_messages_per_session: int = 30,
         now_fn: Callable[[], datetime] = utc_now,
     ) -> None:
         self.llm = llm
         self.policy = policy or CooldownPolicy()
+        self.store: StateStore = store or InMemoryStore()
+        self.rules: list[TriggerRule] = list(rules or [])
         self.max_events_per_session = max_events_per_session
         self.max_messages_per_session = max_messages_per_session
         self._now_fn = now_fn
 
-        self._states: dict[str, TimerState] = {}
-        self._events: dict[str, deque[Event]] = {}
-        self._messages: dict[str, deque[Message]] = {}
         self._handlers: list[DecisionHandler] = []
+        self._dedup_cache: dict[tuple[str, str], datetime] = {}
         self._task: asyncio.Task[None] | None = None
         self._running = False
 
+    def add_rule(self, rule: TriggerRule) -> None:
+        """Register a deterministic trigger rule evaluated before the LLM."""
+        self.rules.append(rule)
+
     def ensure_session(self, session_id: str) -> TimerState:
-        """Register or return existing session state."""
-        if session_id not in self._states:
+        """Load or create session state in the configured store."""
+        state, _, _ = self.store.load_session(session_id)
+        if state is None:
             now = self._now_fn()
-            self._states[session_id] = TimerState(
+            state = TimerState(
                 session_id=session_id,
                 last_activity_at=now,
                 today_date=now.strftime("%Y-%m-%d"),
             )
-            self._events[session_id] = deque(maxlen=self.max_events_per_session)
-            self._messages[session_id] = deque(maxlen=self.max_messages_per_session)
-        return self._states[session_id]
+            self.store.save_state(state)
+        return state
 
     def get_state(self, session_id: str) -> TimerState:
         return self.ensure_session(session_id)
 
     def get_events(self, session_id: str) -> list[Event]:
         self.ensure_session(session_id)
-        return list(self._events[session_id])
+        _, events, _ = self.store.load_session(session_id)
+        return events
 
     def get_messages(self, session_id: str) -> list[Message]:
         self.ensure_session(session_id)
-        return list(self._messages[session_id])
+        _, _, messages = self.store.load_session(session_id)
+        return messages
+
+    def list_sessions(self) -> list[str]:
+        return self.store.list_sessions()
 
     def on_decision(self, handler: DecisionHandler) -> None:
         """Register a callback invoked whenever ``tick()`` produces ``should_act=True``."""
@@ -127,9 +139,10 @@ class ProactiveEngine:
             payload=payload or {},
             timestamp=now,
         )
-        self._events[session_id].append(event)
+        self.store.append_event(event, self.max_events_per_session)
         if reset_idle:
             state.last_activity_at = now
+            self.store.save_state(state)
         return event
 
     def record_message(
@@ -148,7 +161,7 @@ class ProactiveEngine:
             timestamp=now,
             metadata=metadata or {},
         )
-        self._messages[session_id].append(msg)
+        self.store.append_message(session_id, msg, self.max_messages_per_session)
 
         if role == "user":
             state.last_activity_at = now
@@ -161,14 +174,16 @@ class ProactiveEngine:
             state.roll_day_if_needed(now)
             state.total_proactive_today += 1
 
-        self._events[session_id].append(
+        self.store.save_state(state)
+        self.store.append_event(
             Event(
                 kind=f"message_{role}",
                 session_id=session_id,
                 source=role,
                 payload={"preview": content[:120]},
                 timestamp=now,
-            )
+            ),
+            self.max_events_per_session,
         )
         return msg
 
@@ -180,9 +195,11 @@ class ProactiveEngine:
         extra_context: dict[str, Any] | None = None,
     ) -> str:
         now = self._now_fn()
-        state = self.ensure_session(session_id)
-        events = list(self._events[session_id])[-15:]
-        messages = list(self._messages[session_id])[-10:]
+        state, events, messages = self.store.load_session(session_id)
+        if state is None:
+            state = self.ensure_session(session_id)
+        events = events[-15:]
+        messages = messages[-10:]
 
         lines = [
             f"MODE: {mode}",
@@ -215,6 +232,24 @@ class ProactiveEngine:
 
         return "\n".join(lines)
 
+    def _is_dedup_blocked(
+        self, session_id: str, decision: ProactiveDecision, now: datetime
+    ) -> bool:
+        if self.policy.dedup_window_seconds <= 0 or not decision.should_act:
+            return False
+        signature = (
+            f"{decision.action_type}:{decision.target_agent or ''}:"
+            f"{decision.suggested_goal or decision.message or ''}"
+        )
+        key = (session_id, signature)
+        last_seen = self._dedup_cache.get(key)
+        if last_seen is not None:
+            elapsed = (now - last_seen).total_seconds()
+            if elapsed < self.policy.dedup_window_seconds:
+                return True
+        self._dedup_cache[key] = now
+        return False
+
     async def evaluate_session(
         self,
         session_id: str,
@@ -228,6 +263,7 @@ class ProactiveEngine:
         allowed, gate_reason = self.policy.check(state, now)
         if not allowed:
             state.last_decision_reason = gate_reason
+            self.store.save_state(state)
             return ProactiveDecision(
                 should_act=False,
                 action_type="none",
@@ -235,6 +271,28 @@ class ProactiveEngine:
                 blocked_by_policy=True,
             )
 
+        # 1. Check deterministic trigger rules first (zero LLM cost)
+        _, events, _ = self.store.load_session(session_id)
+        for rule in self.rules:
+            rule_decision = rule.evaluate(state, events, now)
+            if rule_decision is not None and rule_decision.should_act:
+                if self._is_dedup_blocked(session_id, rule_decision, now):
+                    return ProactiveDecision(
+                        should_act=False,
+                        action_type="none",
+                        reason="dedup_window_active",
+                        blocked_by_policy=True,
+                    )
+                state.last_decision_reason = rule_decision.reason
+                if mode == "autonomous":
+                    state.last_proactive_at = now
+                    state.consecutive_proactive_count += 1
+                    state.roll_day_if_needed(now)
+                    state.total_proactive_today += 1
+                self.store.save_state(state)
+                return rule_decision
+
+        # 2. Fall back to BYOK Proactive LLM evaluation
         system_prompt = (
             _AUTONOMOUS_SYSTEM_PROMPT if mode == "autonomous" else _CHAT_SYSTEM_PROMPT
         )
@@ -245,14 +303,14 @@ class ProactiveEngine:
             extra_context=extra_context,
         )
 
-        raw = await self.llm.complete(system_prompt, user_prompt)
         try:
+            raw = await self.llm.complete(system_prompt, user_prompt)
             data = _extract_json(raw)
         except Exception as exc:
             return ProactiveDecision(
                 should_act=False,
                 action_type="none",
-                reason=f"invalid_llm_json: {exc}",
+                reason=f"llm_error: {exc}",
             )
 
         should_act = bool(data.get("should_act", False))
@@ -271,14 +329,23 @@ class ProactiveEngine:
             reason=str(data.get("reason", "")),
             confidence=float(data.get("confidence", 0.0) or 0.0),
         )
-        state.last_decision_reason = decision.reason
 
+        if self._is_dedup_blocked(session_id, decision, now):
+            return ProactiveDecision(
+                should_act=False,
+                action_type="none",
+                reason="dedup_window_active",
+                blocked_by_policy=True,
+            )
+
+        state.last_decision_reason = decision.reason
         if decision.should_act and mode == "autonomous":
             # In chat mode, record_message("proactive", ...) updates these counters.
             state.last_proactive_at = now
             state.consecutive_proactive_count += 1
             state.roll_day_if_needed(now)
             state.total_proactive_today += 1
+        self.store.save_state(state)
 
         return decision
 
@@ -289,18 +356,25 @@ class ProactiveEngine:
     ) -> dict[str, ProactiveDecision]:
         """Evaluate all tracked sessions once and notify registered handlers."""
         results: dict[str, ProactiveDecision] = {}
-        for session_id in list(self._states.keys()):
-            decision = await self.evaluate_session(
-                session_id=session_id,
-                mode=mode,
-                available_agents=available_agents,
-            )
-            results[session_id] = decision
-            if decision.should_act:
-                for handler in self._handlers:
-                    res = handler(session_id, decision)
-                    if inspect.isawaitable(res):
-                        await res
+        for session_id in self.store.list_sessions():
+            try:
+                decision = await self.evaluate_session(
+                    session_id=session_id,
+                    mode=mode,
+                    available_agents=available_agents,
+                )
+                results[session_id] = decision
+                if decision.should_act:
+                    for handler in self._handlers:
+                        res = handler(session_id, decision)
+                        if inspect.isawaitable(res):
+                            await res
+            except Exception as exc:
+                results[session_id] = ProactiveDecision(
+                    should_act=False,
+                    action_type="none",
+                    reason=f"tick_error: {exc}",
+                )
         return results
 
     def start(

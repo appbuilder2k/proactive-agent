@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-from typing import Any, Awaitable, Callable, Protocol
+import time
+from typing import Awaitable, Callable, Protocol
 import urllib.error
 import urllib.request
 
@@ -23,6 +24,7 @@ class OpenAICompatibleLLM:
 
     Works with OpenAI (``gpt-4o-mini``, ``gpt-4.1-nano``), Groq, OpenRouter,
     Together, Ollama (``http://localhost:11434/v1``), and vLLM.
+    Includes automatic retry with exponential backoff on 429 / 5xx errors.
     """
 
     def __init__(
@@ -33,6 +35,8 @@ class OpenAICompatibleLLM:
         temperature: float = 0.4,
         max_tokens: int = 250,
         timeout_seconds: float = 20.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.5,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.model = model
@@ -41,7 +45,45 @@ class OpenAICompatibleLLM:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
         self.extra_headers = extra_headers or {}
+
+    @classmethod
+    def openai(cls, api_key: str, model: str = "gpt-4o-mini", **kwargs) -> OpenAICompatibleLLM:
+        return cls(model=model, api_key=api_key, base_url="https://api.openai.com/v1", **kwargs)
+
+    @classmethod
+    def ollama(
+        cls,
+        model: str = "qwen2.5:1.5b",
+        base_url: str = "http://localhost:11434/v1",
+        **kwargs,
+    ) -> OpenAICompatibleLLM:
+        return cls(model=model, api_key="ollama", base_url=base_url, **kwargs)
+
+    @classmethod
+    def groq(cls, api_key: str, model: str = "llama-3.1-8b-instant", **kwargs) -> OpenAICompatibleLLM:
+        return cls(
+            model=model,
+            api_key=api_key,
+            base_url="https://api.groq.com/openai/v1",
+            **kwargs,
+        )
+
+    @classmethod
+    def openrouter(
+        cls,
+        api_key: str,
+        model: str = "google/gemini-2.0-flash-lite-001",
+        **kwargs,
+    ) -> OpenAICompatibleLLM:
+        return cls(
+            model=model,
+            api_key=api_key,
+            base_url="https://openrouter.ai/api/v1",
+            **kwargs,
+        )
 
     def _post_sync(self, system_prompt: str, user_prompt: str) -> str:
         url = f"{self.base_url}/chat/completions"
@@ -61,25 +103,40 @@ class OpenAICompatibleLLM:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(
-                f"Proactive LLM HTTP {exc.code} from {url}: {detail}"
-            ) from exc
+        data_bytes = json.dumps(payload).encode("utf-8")
+        last_exc: Exception | None = None
 
-        choices = body.get("choices") or []
-        if not choices:
-            return "{}"
-        return choices[0].get("message", {}).get("content", "") or "{}"
+        for attempt in range(self.max_retries + 1):
+            req = urllib.request.Request(
+                url,
+                data=data_bytes,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                choices = body.get("choices") or []
+                if not choices:
+                    return "{}"
+                return choices[0].get("message", {}).get("content", "") or "{}"
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                last_exc = RuntimeError(
+                    f"Proactive LLM HTTP {exc.code} from {url}: {detail}"
+                )
+                if exc.code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise last_exc from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise RuntimeError(f"Proactive LLM request failed: {exc}") from exc
+
+        raise RuntimeError(f"Proactive LLM request failed: {last_exc}")
 
     async def complete(self, system_prompt: str, user_prompt: str) -> str:
         return await asyncio.to_thread(self._post_sync, system_prompt, user_prompt)
