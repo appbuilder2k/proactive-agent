@@ -26,7 +26,7 @@ Most AI agents are **passive**: they sit dead until a user sends a prompt or a d
 ## Installation
 
 ```bash
-pip install proactive-agent
+pip install proactive-layer
 ```
 
 For local development:
