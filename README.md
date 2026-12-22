@@ -1,25 +1,27 @@
-# proactive-agent
+# proactive-layer (`proactive-agent`)
 
-A lightweight, zero-dependency Python framework that makes **any AI agent, chatbot, or multi-agent system proactive**—using event loops, durable timers, anti-spam guardrails, and a **BYOK (Bring Your Own Key)** tiny LLM evaluator.
+[![PyPI version](https://img.shields.io/pypi/v/proactive-layer.svg)](https://pypi.org/project/proactive-layer/)
+[![CI](https://github.com/appbuilder2k/proactive-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/appbuilder2k/proactive-agent/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
+
+**Make any AI agent, chatbot, or multi-agent system proactive like a human—using event loops, durable timers, anti-spam guardrails, and a tiny BYOK LLM.**
+
+> Most AI agents are **passive**: they sit dead until a user sends a prompt or a dumb `cron` job fires.  
+> `proactive-layer` sits in front of your existing agent as a **24/7 Perception & Heartbeat Layer**—using a cheap/tiny model (or zero-cost rules) to watch idle time & events, and waking up your expensive Main LLM or downstream autonomous agents only when it actually matters.
 
 ---
 
-## Why `proactive-agent`?
+## Architecture
 
-Most AI agents are **passive**: they sit dead until a user sends a prompt or a dumb `cron` job fires.
-
-`proactive-agent` sits in front of your existing agent/system as a **24/7 Perception & Heartbeat Layer** with two modes powered by one core engine:
-
-1. **Mode A — Proactive Chat Front-Layer:**
-   * A tiny/cheap model (`gpt-4o-mini`, Gemini Flash, Groq, or local Ollama) watches idle time and chat history.
-   * When the user goes idle, it emits a natural follow-up question or thought.
-   * When the user replies, **both the proactive nudge and the user's reply** are passed to your **Main LLM** so it understands the full context seamlessly.
-2. **Mode B — 24/7 Autonomous Wake-Up Engine:**
-   * Watches behavioral events & inactivity (`user_idle`, `no_login`, `no_click`, `viewed_pricing`).
-   * Evaluates **zero-cost deterministic policies & rules** first (`CooldownPolicy`, `EventAbsenceRule`, `EventCountRule`).
-   * Only wakes up expensive downstream autonomous agents (via Python callbacks or HTTP webhooks with retries) when signals actually justify action.
-3. **HTTP Sidecar (`proactive-agent serve`):**
-   * Run the engine as a standalone local/container HTTP sidecar so **TypeScript/Next.js, Go, or any backend** can use it without rewriting in Python.
+```mermaid
+flowchart LR
+    S["Events / Chat / Idle Timers"] --> G["CooldownPolicy & TriggerRules\n(Zero-Cost Deterministic Gate)"]
+    G -- "Blocked (Cooldown / Quiet Hours / Cap)" --> X["Stay Silent ($0)"]
+    G -- "Allowed" --> L["Tiny BYOK LLM\n(gpt-4o-mini / Groq / Ollama)"]
+    L -- "Mode A: Chat Nudge" --> C["Inject [Proactive follow-up]\ninto Main LLM Context"]
+    L -- "Mode B: Wake Agent" --> W["WakeUpDispatcher\n(Python Callback / Webhook)"]
+```
 
 ---
 
@@ -29,13 +31,26 @@ Most AI agents are **passive**: they sit dead until a user sends a prompt or a d
 pip install proactive-layer
 ```
 
-For local development:
+> **Note:** The PyPI package name is `proactive-layer` and the Python import name is `proactive_agent`.  
+> Zero required runtime dependencies—runs on Python 3.10+ stdlib.
 
-```bash
-pip install -e ".[dev]"
+---
+
+## What It Looks Like (Mode A: Proactive Chat)
+
+```text
+[User] I'm getting an OAuth error.
+[Assistant] [Main LLM saw 1 turns] Addressing your reply: I'm getting an OAuth error.
+
+  ... 45 seconds of user inactivity ...
+
+[Proactive Nudge] Still working on that OAuth callback? Want me to check common redirect URI mismatches?
+
+[User] Yes! It says redirect_uri_mismatch.
+[Assistant] [Main LLM saw 4 turns] Addressing your reply: Yes! It says redirect_uri_mismatch.
 ```
 
-*(Zero required runtime dependencies—runs on Python 3.10+ stdlib.)*
+Your **tiny BYOK model** handles the idle check and generates the nudge; when the user replies, **both the nudge and the user's reply** flow directly to your **Main LLM** so it has seamless context.
 
 ---
 
@@ -96,6 +111,8 @@ asyncio.run(main())
 
 ## Mode B: 24/7 Autonomous Wake-Up Monitor
 
+Monitor behavioral signals (`viewed_pricing`, `no_login`, `api_error`) and wake downstream agents (LangGraph, CrewAI, webhooks) only when rules or your tiny LLM decide action is needed:
+
 ```python
 import asyncio
 from proactive_agent import (
@@ -140,27 +157,35 @@ asyncio.run(main())
 
 ---
 
-## CLI & HTTP Sidecar
+## CLI & Language-Agnostic HTTP Sidecar
 
-Run built-in demos without an API key (or set `OPENAI_API_KEY` / `PROACTIVE_API_KEY`):
+Run built-in demos without an API key:
 
 ```bash
 proactive-agent demo chat
 proactive-agent demo autonomous
 ```
 
-Start the HTTP sidecar server:
+Start the HTTP sidecar so **TypeScript / Next.js / Go / any backend** can use `proactive-layer`:
 
 ```bash
 proactive-agent serve --host 127.0.0.1 --port 8765 --db proactive.db
 ```
 
-Endpoints:
-* `GET /health`
-* `POST /events`
-* `POST /sessions/{id}/messages`
-* `POST /sessions/{id}/evaluate`
-* `GET /sessions/{id}/state`
+```js
+// TypeScript / Node.js example (see examples/sidecar_client.mjs)
+await fetch("http://127.0.0.1:8765/events", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ session_id: "user-42", kind: "viewed_pricing" }),
+});
+
+const decision = await fetch("http://127.0.0.1:8765/sessions/user-42/evaluate", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ mode: "autonomous" }),
+}).then((r) => r.json());
+```
 
 ---
 
@@ -176,14 +201,19 @@ Every evaluation passes through `CooldownPolicy` **before** calling any LLM:
 
 ---
 
-## Running Tests & Building
+## Roadmap
 
-```bash
-pip install -e ".[dev]"
-pytest -v
-python -m build
-twine check dist/*
-```
+- [x] Core `ProactiveEngine` with `CooldownPolicy` & deterministic `TriggerRule`s
+- [x] Mode A (`ProactiveChatSession`) & Mode B (`AutonomousMonitor` + webhook retries)
+- [x] `SQLiteStore` durable persistence & HTTP Sidecar (`proactive-agent serve`)
+- [ ] SSE / WebSocket push stream from the HTTP sidecar
+- [ ] Redis `StateStore` backend for distributed multi-worker deployments
+- [ ] Official TypeScript/Node SDK (`npm install proactive-layer`)
+- [ ] First-class LangGraph & CrewAI wake-up adapters
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
 
 ## License
 
