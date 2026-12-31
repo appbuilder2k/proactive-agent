@@ -11,8 +11,10 @@ import sys
 from .autonomous import AgentTarget, AutonomousMonitor
 from .chat import ProactiveChatSession
 from .engine import ProactiveEngine
+from .guardrails import GuardPolicy, InboundGuard
 from .llm import OpenAICompatibleLLM, ProactiveLLM, RuleBasedLLM
 from .policies import CooldownPolicy
+from .proxy import ProactiveGatewayProxy
 from .server import ProactiveSidecarServer
 from .storage import SQLiteStore
 
@@ -76,6 +78,27 @@ def main(argv: list[str] | None = None) -> int:
     serve_parser.add_argument("--min-idle", type=float, default=30.0)
     serve_parser.add_argument("--cooldown", type=float, default=120.0)
 
+    proxy_parser = sub.add_parser(
+        "proxy", help="Start the LLM API Gateway & Proactive Proxy."
+    )
+    proxy_parser.add_argument(
+        "--upstream",
+        default="https://api.openai.com",
+        help="Upstream LLM or agent base URL.",
+    )
+    proxy_parser.add_argument("--host", default="127.0.0.1")
+    proxy_parser.add_argument("--port", type=int, default=8765)
+    proxy_parser.add_argument("--db", default="proactive_gateway.db")
+    proxy_parser.add_argument("--scope", default=None, help="Allowed topic scope.")
+    proxy_parser.add_argument("--min-idle", type=float, default=30.0)
+    proxy_parser.add_argument("--cooldown", type=float, default=120.0)
+    proxy_parser.add_argument(
+        "--tick-interval",
+        type=float,
+        default=10.0,
+        help="Background proactive check interval in seconds.",
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "demo":
@@ -101,6 +124,39 @@ def main(argv: list[str] | None = None) -> int:
             server._httpd.serve_forever()  # type: ignore[union-attr]
         except KeyboardInterrupt:
             server.stop()
+        return 0
+
+    if args.command == "proxy":
+        llm = _build_llm_from_env()
+        engine = ProactiveEngine(
+            llm=llm,
+            policy=CooldownPolicy(
+                min_idle_seconds=args.min_idle,
+                cooldown_seconds=args.cooldown,
+            ),
+            store=SQLiteStore(args.db),
+        )
+        guard = InboundGuard(
+            policy=GuardPolicy(allowed_scope=args.scope),
+            llm=llm if args.scope else None,
+        )
+        proxy = ProactiveGatewayProxy(
+            engine=engine,
+            upstream_url=args.upstream,
+            guard=guard,
+            host=args.host,
+            port=args.port,
+        )
+        host, port = proxy.start(
+            blocking=False, proactive_interval_seconds=args.tick_interval
+        )
+        print(
+            f"proactive-layer gateway proxy listening on http://{host}:{port} -> {args.upstream}"
+        )
+        try:
+            proxy._httpd.serve_forever()  # type: ignore[union-attr]
+        except KeyboardInterrupt:
+            proxy.stop()
         return 0
 
     return 1

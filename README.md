@@ -157,7 +157,21 @@ asyncio.run(main())
 
 ---
 
-## CLI & Language-Agnostic HTTP Sidecar
+## CLI & LLM API Gateway Proxy
+
+Run the **zero-code-change LLM API Gateway & Proactive Proxy** in front of OpenAI, Ollama, or any OpenAI-compatible agent:
+
+```bash
+proactive-agent proxy --upstream https://api.openai.com --port 8765 \
+  --scope "Customer support for billing, orders, and troubleshooting"
+```
+
+Just point your app's `base_url` to `http://127.0.0.1:8765/v1`:
+* **Inbound Guardrails & Circuit Breakers (`InboundGuard`):** Blocks prompt injections, off-topic token burn, and abusive users *before* hitting your Main LLM—preventing wasted tokens and context pollution.
+* **Passive Observer + Auto-Context Injection:** Logs every query/response/latency and automatically injects prior `[Proactive follow-up]` nudges into the next upstream request.
+* **Real-Time SSE Stream:** Subscribe to `GET /proactive/stream?session_id=...` to receive proactive nudges in any frontend.
+
+Or run the built-in demos / standalone sidecar:
 
 Run built-in demos without an API key:
 
