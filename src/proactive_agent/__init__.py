@@ -7,10 +7,12 @@ from .autonomous import (
     WakeUpDispatcher,
     WakeUpPayload,
 )
+from .cache import ResponseCache
 from .chat import ProactiveChatSession
 from .engine import ProactiveEngine
-from .guardrails import GuardDecision, GuardPolicy, InboundGuard
+from .guardrails import GuardDecision, GuardPolicy, InboundGuard, redact_pii_text
 from .llm import CallableLLM, OpenAICompatibleLLM, ProactiveLLM, RuleBasedLLM
+from .metrics import GatewayMetrics
 from .models import Event, Message, ProactiveDecision, TimerState
 from .policies import CooldownPolicy
 from .proxy import ProactiveGatewayProxy
@@ -18,7 +20,7 @@ from .rules import EventAbsenceRule, EventCountRule, TriggerRule
 from .server import ProactiveSidecarServer
 from .storage import InMemoryStore, SQLiteStore, StateStore
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "AgentTarget",
@@ -29,6 +31,7 @@ __all__ = [
     "Event",
     "EventAbsenceRule",
     "EventCountRule",
+    "GatewayMetrics",
     "GuardDecision",
     "GuardPolicy",
     "InMemoryStore",
@@ -41,6 +44,7 @@ __all__ = [
     "ProactiveGatewayProxy",
     "ProactiveLLM",
     "ProactiveSidecarServer",
+    "ResponseCache",
     "RuleBasedLLM",
     "SQLiteStore",
     "StateStore",
@@ -49,4 +53,5 @@ __all__ = [
     "WakeUpDispatcher",
     "WakeUpPayload",
     "__version__",
+    "redact_pii_text",
 ]

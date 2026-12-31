@@ -163,11 +163,14 @@ Run the **zero-code-change LLM API Gateway & Proactive Proxy** in front of OpenA
 
 ```bash
 proactive-agent proxy --upstream https://api.openai.com --port 8765 \
-  --scope "Customer support for billing, orders, and troubleshooting"
+  --scope "Customer support for billing, orders, and troubleshooting" \
+  --redact-pii --cache-ttl 300
 ```
 
-Just point your app's `base_url` to `http://127.0.0.1:8765/v1`:
+Just point your app's `base_url` to `http://127.0.0.1:8765/v1` and open **`http://127.0.0.1:8765/dashboard`** for the live observability & token-savings webapp:
 * **Inbound Guardrails & Circuit Breakers (`InboundGuard`):** Blocks prompt injections, off-topic token burn, and abusive users *before* hitting your Main LLM—preventing wasted tokens and context pollution.
+* **PII & Secret Redaction (`--redact-pii`):** Automatically masks emails, phone numbers, credit cards, and API keys before forwarding to upstream LLMs.
+* **Streaming Passthrough (`stream=True`) & TTL Cache (`--cache-ttl`):** Full SSE streaming support plus instant `$0` responses for repeated FAQ queries, with optional `--fallback-upstream` failover.
 * **Passive Observer + Auto-Context Injection:** Logs every query/response/latency and automatically injects prior `[Proactive follow-up]` nudges into the next upstream request.
 * **Real-Time SSE Stream:** Subscribe to `GET /proactive/stream?session_id=...` to receive proactive nudges in any frontend.
 

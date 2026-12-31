@@ -49,9 +49,45 @@ class GuardPolicy:
     max_requests_per_minute: int = 30
     max_violations_before_trip: int = 3
     circuit_open_seconds: float = 300.0
+    redact_pii: bool = False
     default_refusal: str = (
         "I can only assist with topics within this assistant's intended scope."
     )
+
+
+_PII_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "email",
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        "[REDACTED_EMAIL]",
+    ),
+    (
+        "api_key",
+        re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,})\b"),
+        "[REDACTED_KEY]",
+    ),
+    (
+        "credit_card",
+        re.compile(r"\b(?:\d[ -]*?){13,16}\b"),
+        "[REDACTED_CARD]",
+    ),
+    (
+        "phone",
+        re.compile(r"\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b"),
+        "[REDACTED_PHONE]",
+    ),
+)
+
+
+def redact_pii_text(text: str) -> tuple[str, list[str]]:
+    """Mask common PII and secret tokens before forwarding to an upstream LLM."""
+    redacted = text
+    found: list[str] = []
+    for label, pattern, replacement in _PII_PATTERNS:
+        if pattern.search(redacted):
+            found.append(label)
+            redacted = pattern.sub(replacement, redacted)
+    return redacted, found
 
 
 @dataclass(slots=True)

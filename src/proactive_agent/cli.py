@@ -9,10 +9,12 @@ import os
 import sys
 
 from .autonomous import AgentTarget, AutonomousMonitor
+from .cache import ResponseCache
 from .chat import ProactiveChatSession
 from .engine import ProactiveEngine
 from .guardrails import GuardPolicy, InboundGuard
 from .llm import OpenAICompatibleLLM, ProactiveLLM, RuleBasedLLM
+from .metrics import GatewayMetrics
 from .policies import CooldownPolicy
 from .proxy import ProactiveGatewayProxy
 from .server import ProactiveSidecarServer
@@ -90,6 +92,9 @@ def main(argv: list[str] | None = None) -> int:
     proxy_parser.add_argument("--port", type=int, default=8765)
     proxy_parser.add_argument("--db", default="proactive_gateway.db")
     proxy_parser.add_argument("--scope", default=None, help="Allowed topic scope.")
+    proxy_parser.add_argument("--redact-pii", action="store_true", help="Mask PII/secrets before upstream.")
+    proxy_parser.add_argument("--cache-ttl", type=float, default=0.0, help="Response cache TTL in seconds.")
+    proxy_parser.add_argument("--fallback-upstream", default=None, help="Optional backup upstream URL.")
     proxy_parser.add_argument("--min-idle", type=float, default=30.0)
     proxy_parser.add_argument("--cooldown", type=float, default=120.0)
     proxy_parser.add_argument(
@@ -137,13 +142,19 @@ def main(argv: list[str] | None = None) -> int:
             store=SQLiteStore(args.db),
         )
         guard = InboundGuard(
-            policy=GuardPolicy(allowed_scope=args.scope),
+            policy=GuardPolicy(
+                allowed_scope=args.scope,
+                redact_pii=args.redact_pii,
+            ),
             llm=llm if args.scope else None,
         )
         proxy = ProactiveGatewayProxy(
             engine=engine,
             upstream_url=args.upstream,
             guard=guard,
+            cache=ResponseCache(ttl_seconds=args.cache_ttl),
+            metrics=GatewayMetrics(),
+            fallback_upstream_url=args.fallback_upstream,
             host=args.host,
             port=args.port,
         )
