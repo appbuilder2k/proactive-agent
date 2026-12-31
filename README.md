@@ -167,7 +167,10 @@ proactive-agent proxy --upstream https://api.openai.com --port 8765 \
   --redact-pii --cache-ttl 300
 ```
 
-Just point your app's `base_url` to `http://127.0.0.1:8765/v1` and open **`http://127.0.0.1:8765/dashboard`** for the live observability & token-savings webapp:
+Just point your app's `base_url` to `http://127.0.0.1:8765/v1` and open **`http://127.0.0.1:8765/dashboard`** for the full **Multi-Tab Control Plane Web App**:
+* **Accounts & Multi-Profile Management:** Sign up / sign in, create separate gateway profiles per bot/environment, and generate `pl_live_...` plug-and-play keys.
+* **Plug-and-Play Snippets:** Copy-paste OpenAI SDK config for any profile with zero code rewrite.
+* **Test Mode Playground (`$0` Main LLM):** Test prompt injections, off-topic blocks, PII redaction, and proactive idle nudges in the browser before going live.
 * **Inbound Guardrails & Circuit Breakers (`InboundGuard`):** Blocks prompt injections, off-topic token burn, and abusive users *before* hitting your Main LLM—preventing wasted tokens and context pollution.
 * **PII & Secret Redaction (`--redact-pii`):** Automatically masks emails, phone numbers, credit cards, and API keys before forwarding to upstream LLMs.
 * **Streaming Passthrough (`stream=True`) & TTL Cache (`--cache-ttl`):** Full SSE streaming support plus instant `$0` responses for repeated FAQ queries, with optional `--fallback-upstream` failover.

@@ -8,6 +8,7 @@ import json
 import os
 import sys
 
+from .accounts import AccountStore
 from .autonomous import AgentTarget, AutonomousMonitor
 from .cache import ResponseCache
 from .chat import ProactiveChatSession
@@ -154,6 +155,7 @@ def main(argv: list[str] | None = None) -> int:
             guard=guard,
             cache=ResponseCache(ttl_seconds=args.cache_ttl),
             metrics=GatewayMetrics(),
+            account_store=AccountStore(args.db),
             fallback_upstream_url=args.fallback_upstream,
             host=args.host,
             port=args.port,

@@ -1,5 +1,6 @@
 """proactive_agent: A lightweight Python framework & LLM Gateway for proactive AI agents."""
 
+from .accounts import AccountStore, GatewayProfile, UserAccount
 from .autonomous import (
     AgentTarget,
     AutonomousMonitor,
@@ -20,9 +21,10 @@ from .rules import EventAbsenceRule, EventCountRule, TriggerRule
 from .server import ProactiveSidecarServer
 from .storage import InMemoryStore, SQLiteStore, StateStore
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
+    "AccountStore",
     "AgentTarget",
     "AutonomousMonitor",
     "CallableLLM",
@@ -32,6 +34,7 @@ __all__ = [
     "EventAbsenceRule",
     "EventCountRule",
     "GatewayMetrics",
+    "GatewayProfile",
     "GuardDecision",
     "GuardPolicy",
     "InMemoryStore",
@@ -50,6 +53,7 @@ __all__ = [
     "StateStore",
     "TimerState",
     "TriggerRule",
+    "UserAccount",
     "WakeUpDispatcher",
     "WakeUpPayload",
     "__version__",
