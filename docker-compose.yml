@@ -1,0 +1,26 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+  proactive-layer:
+    build: .
+    ports:
+      - "8765:8765"
+    depends_on:
+      - ollama
+    volumes:
+      - ./data:/app/data
+    command: >
+      proactive-agent run-model
+      --host 0.0.0.0
+      --port 8765
+      --db /app/data/proactive_living.db
+      --ollama-url http://ollama:11434/v1
+      --model qwen2.5:1.5b
+
+volumes:
+  ollama_data:

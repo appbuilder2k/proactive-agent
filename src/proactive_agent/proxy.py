@@ -511,6 +511,45 @@ class ProactiveGatewayProxy:
                     )
                     return
 
+                # 1b. Simple chit-chat handled directly by the tiny model ($0 Main LLM)
+                if guard_res.category == "simple_chat" and guard_res.direct_reply:
+                    if last_user_text:
+                        proxy_ref.engine.record_message(
+                            session_id, role="user", content=last_user_text
+                        )
+                    proxy_ref.engine.record_message(
+                        session_id,
+                        role="assistant",
+                        content=guard_res.direct_reply,
+                        metadata={"handled_by": "tiny_model"},
+                    )
+                    proxy_ref.metrics.record_cache_hit(session_id)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "id": f"gw-tiny-{int(time.time())}",
+                            "object": "chat.completion",
+                            "model": body.get("model", "proactive-1.5b"),
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": guard_res.direct_reply,
+                                    },
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                            "gateway": {
+                                "blocked": False,
+                                "handled_by": "tiny_model",
+                                "category": "simple_chat",
+                            },
+                        },
+                        extra_headers={"X-Proactive-Gateway": "tiny-model-reply"},
+                    )
+                    return
+
                 # 2. Optional PII & secret redaction before forwarding
                 redacted_kinds: list[str] = []
                 if guard.policy.redact_pii and last_user_idx >= 0:

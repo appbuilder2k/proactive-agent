@@ -24,6 +24,9 @@ async def test_openai_compatible_llm_retries_on_503_and_parses_response():
         def do_POST(self):
             nonlocal attempts
             attempts += 1
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length:
+                self.rfile.read(length)
             if attempts == 1:
                 self.send_response(503)
                 self.end_headers()

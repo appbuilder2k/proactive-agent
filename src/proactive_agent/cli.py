@@ -105,6 +105,19 @@ def main(argv: list[str] | None = None) -> int:
         help="Background proactive check interval in seconds.",
     )
 
+    run_model_parser = sub.add_parser(
+        "run-model",
+        help="Launch self-contained Living Model runtime (loop + timers + Ollama/BYOK + Web App).",
+    )
+    run_model_parser.add_argument("--model", default="proactive-1.5b")
+    run_model_parser.add_argument("--ollama-url", default="http://127.0.0.1:11434/v1")
+    run_model_parser.add_argument("--upstream", default="https://api.openai.com")
+    run_model_parser.add_argument("--host", default="127.0.0.1")
+    run_model_parser.add_argument("--port", type=int, default=8765)
+    run_model_parser.add_argument("--db", default="proactive_living.db")
+    run_model_parser.add_argument("--scope", default=None)
+    run_model_parser.add_argument("--tick-interval", type=float, default=5.0)
+
     args = parser.parse_args(argv)
 
     if args.command == "demo":
@@ -165,6 +178,44 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             f"proactive-layer gateway proxy listening on http://{host}:{port} -> {args.upstream}"
+        )
+        try:
+            proxy._httpd.serve_forever()  # type: ignore[union-attr]
+        except KeyboardInterrupt:
+            proxy.stop()
+        return 0
+
+    if args.command == "run-model":
+        llm = OpenAICompatibleLLM.ollama(model=args.model, base_url=args.ollama_url)
+        engine = ProactiveEngine(
+            llm=llm,
+            policy=CooldownPolicy(min_idle_seconds=20.0, cooldown_seconds=60.0),
+            store=SQLiteStore(args.db),
+        )
+        guard = InboundGuard(
+            policy=GuardPolicy(
+                allowed_scope=args.scope,
+                semantic_security=True,
+                handle_simple_chat=True,
+                redact_pii=True,
+            ),
+            llm=llm,
+        )
+        proxy = ProactiveGatewayProxy(
+            engine=engine,
+            upstream_url=args.upstream,
+            guard=guard,
+            cache=ResponseCache(ttl_seconds=300.0),
+            metrics=GatewayMetrics(),
+            account_store=AccountStore(args.db),
+            host=args.host,
+            port=args.port,
+        )
+        host, port = proxy.start(
+            blocking=False, proactive_interval_seconds=args.tick_interval
+        )
+        print(
+            f"proactive-layer Living Model ({args.model}) running at http://{host}:{port}/dashboard"
         )
         try:
             proxy._httpd.serve_forever()  # type: ignore[union-attr]

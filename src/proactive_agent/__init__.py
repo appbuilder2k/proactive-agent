@@ -1,4 +1,4 @@
-"""proactive_agent: A lightweight Python framework & LLM Gateway for proactive AI agents."""
+"""proactive_agent: A lightweight Python framework & Living Model Gateway for proactive AI agents."""
 
 from .accounts import AccountStore, GatewayProfile, UserAccount
 from .autonomous import (
@@ -12,6 +12,11 @@ from .cache import ResponseCache
 from .chat import ProactiveChatSession
 from .engine import ProactiveEngine
 from .guardrails import GuardDecision, GuardPolicy, InboundGuard, redact_pii_text
+from .living_model import (
+    SILENT_TOKEN,
+    format_time_aware_state,
+    parse_living_model_output,
+)
 from .llm import CallableLLM, OpenAICompatibleLLM, ProactiveLLM, RuleBasedLLM
 from .metrics import GatewayMetrics
 from .models import Event, Message, ProactiveDecision, TimerState
@@ -21,7 +26,7 @@ from .rules import EventAbsenceRule, EventCountRule, TriggerRule
 from .server import ProactiveSidecarServer
 from .storage import InMemoryStore, SQLiteStore, StateStore
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "AccountStore",
@@ -49,6 +54,7 @@ __all__ = [
     "ProactiveSidecarServer",
     "ResponseCache",
     "RuleBasedLLM",
+    "SILENT_TOKEN",
     "SQLiteStore",
     "StateStore",
     "TimerState",
@@ -57,5 +63,7 @@ __all__ = [
     "WakeUpDispatcher",
     "WakeUpPayload",
     "__version__",
+    "format_time_aware_state",
+    "parse_living_model_output",
     "redact_pii_text",
 ]
