@@ -97,3 +97,57 @@ async def test_rule_based_llm_chat_and_autonomous():
     assert json.loads(chat_raw)["action_type"] == "chat_nudge"
     auto_raw = await llm.complete("", "MODE: autonomous")
     assert json.loads(auto_raw)["target_agent"] == "helper"
+
+
+@pytest.mark.asyncio
+async def test_openrouter_preset_sends_reasoning_disabled_and_falls_back():
+    captured_payload: dict = {}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            captured_payload.update(json.loads(self.rfile.read(length).decode("utf-8")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            body = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "",
+                            "reasoning": json.dumps(
+                                {
+                                    "should_act": True,
+                                    "action_type": "chat_nudge",
+                                    "message": "From reasoning fallback",
+                                    "reason": "ok",
+                                    "confidence": 0.85,
+                                }
+                            ),
+                        }
+                    }
+                ]
+            }
+            self.wfile.write(json.dumps(body).encode("utf-8"))
+
+    httpd = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        llm = OpenAICompatibleLLM.openrouter(api_key="sk-or-test")
+        llm.base_url = f"http://127.0.0.1:{port}/v1"
+        engine = ProactiveEngine(
+            llm=llm,
+            policy=CooldownPolicy(min_idle_seconds=0, cooldown_seconds=0),
+        )
+        dec = await engine.evaluate_session("s-or", mode="chat")
+        assert captured_payload["reasoning"] == {"enabled": False}
+        assert dec.should_act
+        assert dec.message == "From reasoning fallback"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

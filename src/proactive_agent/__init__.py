@@ -26,7 +26,7 @@ from .rules import EventAbsenceRule, EventCountRule, TriggerRule
 from .server import ProactiveSidecarServer
 from .storage import InMemoryStore, SQLiteStore, StateStore
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 __all__ = [
     "AccountStore",

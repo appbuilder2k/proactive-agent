@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import json
 import time
-from typing import Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 import urllib.error
 import urllib.request
 
@@ -38,6 +38,7 @@ class OpenAICompatibleLLM:
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.5,
         extra_headers: dict[str, str] | None = None,
+        extra_body: dict[str, Any] | None = None,
     ) -> None:
         self.model = model
         self.api_key = api_key
@@ -48,6 +49,7 @@ class OpenAICompatibleLLM:
         self.max_retries = max_retries
         self.retry_backoff_seconds = retry_backoff_seconds
         self.extra_headers = extra_headers or {}
+        self.extra_body = extra_body or {}
 
     @classmethod
     def openai(cls, api_key: str, model: str = "gpt-4o-mini", **kwargs) -> OpenAICompatibleLLM:
@@ -75,19 +77,26 @@ class OpenAICompatibleLLM:
     def openrouter(
         cls,
         api_key: str,
-        model: str = "google/gemini-2.0-flash-lite-001",
+        model: str = "nvidia/nemotron-3.5-lightning:free",
+        max_tokens: int = 800,
+        disable_reasoning: bool = True,
         **kwargs,
     ) -> OpenAICompatibleLLM:
+        extra_body = dict(kwargs.pop("extra_body", {}) or {})
+        if disable_reasoning and "reasoning" not in extra_body:
+            extra_body["reasoning"] = {"enabled": False}
         return cls(
             model=model,
             api_key=api_key,
             base_url="https://openrouter.ai/api/v1",
+            max_tokens=max_tokens,
+            extra_body=extra_body,
             **kwargs,
         )
 
     def _post_sync(self, system_prompt: str, user_prompt: str) -> str:
         url = f"{self.base_url}/chat/completions"
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
@@ -95,6 +104,7 @@ class OpenAICompatibleLLM:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
+            **self.extra_body,
         }
         headers = {
             "Content-Type": "application/json",
@@ -119,7 +129,11 @@ class OpenAICompatibleLLM:
                 choices = body.get("choices") or []
                 if not choices:
                     return "{}"
-                return choices[0].get("message", {}).get("content", "") or "{}"
+                msg = choices[0].get("message", {})
+                content = msg.get("content") or ""
+                if not content.strip():
+                    content = msg.get("reasoning") or msg.get("reasoning_content") or ""
+                return content or "{}"
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")
                 last_exc = RuntimeError(

@@ -23,10 +23,21 @@ from .storage import SQLiteStore
 
 
 def _build_llm_from_env(default_agent: str | None = None) -> ProactiveLLM:
-    api_key = os.environ.get("PROACTIVE_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+    api_key = (
+        os.environ.get("PROACTIVE_API_KEY")
+        or openrouter_key
+        or os.environ.get("OPENAI_API_KEY")
+    )
     if api_key:
+        base_url = os.environ.get(
+            "PROACTIVE_BASE_URL",
+            "https://openrouter.ai/api/v1" if openrouter_key else "https://api.openai.com/v1",
+        )
+        if "openrouter.ai" in base_url:
+            model = os.environ.get("PROACTIVE_MODEL", "nvidia/nemotron-3.5-lightning:free")
+            return OpenAICompatibleLLM.openrouter(api_key=api_key, model=model)
         model = os.environ.get("PROACTIVE_MODEL", "gpt-4o-mini")
-        base_url = os.environ.get("PROACTIVE_BASE_URL", "https://api.openai.com/v1")
         return OpenAICompatibleLLM(model=model, api_key=api_key, base_url=base_url)
     return RuleBasedLLM(default_agent=default_agent)
 
