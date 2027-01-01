@@ -22,23 +22,35 @@ from .server import ProactiveSidecarServer
 from .storage import SQLiteStore
 
 
-def _build_llm_from_env(default_agent: str | None = None) -> ProactiveLLM:
+def _build_llm_from_env(
+    default_agent: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+) -> ProactiveLLM:
     openrouter_key = os.environ.get("OPENROUTER_API_KEY")
-    api_key = (
-        os.environ.get("PROACTIVE_API_KEY")
+    resolved_key = (
+        api_key
+        or os.environ.get("PROACTIVE_API_KEY")
         or openrouter_key
         or os.environ.get("OPENAI_API_KEY")
     )
-    if api_key:
-        base_url = os.environ.get(
+    if resolved_key:
+        resolved_base = base_url or os.environ.get(
             "PROACTIVE_BASE_URL",
             "https://openrouter.ai/api/v1" if openrouter_key else "https://api.openai.com/v1",
         )
-        if "openrouter.ai" in base_url:
-            model = os.environ.get("PROACTIVE_MODEL", "nvidia/nemotron-3.5-lightning:free")
-            return OpenAICompatibleLLM.openrouter(api_key=api_key, model=model)
-        model = os.environ.get("PROACTIVE_MODEL", "gpt-4o-mini")
-        return OpenAICompatibleLLM(model=model, api_key=api_key, base_url=base_url)
+        if "openrouter.ai" in resolved_base:
+            resolved_model = model or os.environ.get(
+                "PROACTIVE_MODEL", "nvidia/nemotron-3.5-lightning:free"
+            )
+            return OpenAICompatibleLLM.openrouter(
+                api_key=resolved_key, model=resolved_model
+            )
+        resolved_model = model or os.environ.get("PROACTIVE_MODEL", "gpt-4o-mini")
+        return OpenAICompatibleLLM(
+            model=resolved_model, api_key=resolved_key, base_url=resolved_base
+        )
     return RuleBasedLLM(default_agent=default_agent)
 
 
@@ -104,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     proxy_parser.add_argument("--port", type=int, default=8765)
     proxy_parser.add_argument("--db", default="proactive_gateway.db")
     proxy_parser.add_argument("--scope", default=None, help="Allowed topic scope.")
+    proxy_parser.add_argument("--api-key", default=None, help="Explicit BYOK LLM API key (overrides env).")
+    proxy_parser.add_argument("--base-url", default=None, help="Explicit LLM base URL (overrides env).")
+    proxy_parser.add_argument("--model", default=None, help="Explicit tiny LLM model ID (overrides env).")
     proxy_parser.add_argument("--redact-pii", action="store_true", help="Mask PII/secrets before upstream.")
     proxy_parser.add_argument("--cache-ttl", type=float, default=0.0, help="Response cache TTL in seconds.")
     proxy_parser.add_argument("--fallback-upstream", default=None, help="Optional backup upstream URL.")
@@ -157,7 +172,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "proxy":
-        llm = _build_llm_from_env()
+        llm = _build_llm_from_env(
+            api_key=args.api_key,
+            base_url=args.base_url,
+            model=args.model,
+        )
         engine = ProactiveEngine(
             llm=llm,
             policy=CooldownPolicy(
